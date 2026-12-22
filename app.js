@@ -1,4 +1,106 @@
+// ========== التسجيل الصوتي ==========
+let recognition = null;
 let currentType = "supplier"; // supplier or customer
+
+function startVoice() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    alert("المتصفح لا يدعم التسجيل الصوتي. استخدم Chrome على الموبايل أو الكمبيوتر.");
+    return;
+  }
+
+  if (recognition) {
+    recognition.stop();
+    recognition = null;
+    document.getElementById("voice-btn").textContent = "🎤 اضغط وتكلم (تسجيل صوتي)";
+    document.getElementById("voice-status").textContent = "";
+    return;
+  }
+
+  recognition = new SpeechRecognition();
+  recognition.lang = "ar-EG";
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+
+  const status = document.getElementById("voice-status");
+  const btn = document.getElementById("voice-btn");
+
+  recognition.onstart = () => {
+    btn.textContent = "⏹️ إيقاف التسجيل";
+    status.textContent = "جاري الاستماع... تكلم الآن";
+  };
+
+  recognition.onresult = (event) => {
+    const transcript = event.results[0][0].transcript;
+    status.textContent = "تم التعرف: " + transcript;
+    parseVoiceText(transcript);
+  };
+
+  recognition.onerror = (event) => {
+    status.textContent = "خطأ في التسجيل: " + event.error;
+    btn.textContent = "🎤 اضغط وتكلم (تسجيل صوتي)";
+    recognition = null;
+  };
+
+  recognition.onend = () => {
+    btn.textContent = "🎤 اضغط وتكلم (تسجيل صوتي)";
+    recognition = null;
+  };
+
+  recognition.start();
+}
+
+function parseVoiceText(text) {
+  text = text.replace(/،/g, " ").replace(/\s+/g, " ").trim();
+
+  // استخراج المبلغ
+  const amountMatch = text.match(/(\d[\d,]*)/);
+  if (amountMatch) {
+    const amount = amountMatch[1].replace(/,/g, "");
+    document.getElementById("amount").value = amount;
+  }
+
+  // استخراج الاسم (بعد "لـ" أو "الى" أو قبل "اليوم")
+  let name = "";
+  const nameMatch1 = text.match(/(?:ل|الى|إلى|لـ)\s*([^\dاليومتحويلسداد]+?)(?:\s+اليوم|\s+تحويل|\s+سداد|$)/);
+  const nameMatch2 = text.match(/مبلغ\s+\d+\s+(?:جنيه|جنية)?\s*([^\dاليوم]+?)(?:\s+اليوم|$)/);
+  if (nameMatch1) name = nameMatch1[1].trim();
+  else if (nameMatch2) name = nameMatch2[1].trim();
+
+  if (name) {
+    document.getElementById("name").value = name;
+  }
+
+  // نوع العملية
+  const typeSelect = document.getElementById("type");
+  if (text.includes("تحويل")) {
+    typeSelect.value = currentType === "supplier" ? "تحويل بنكي" : "تحويل بنكي وارد";
+  } else {
+    typeSelect.value = currentType === "supplier" ? "سداد نقدي" : "تحصيل نقدي";
+  }
+
+  // البنك
+  const bankMatch = text.match(/(?:بنك|تحويل)\s+([^\s]+(?:\s+[^\s]+)?)/);
+  if (bankMatch && text.includes("تحويل")) {
+    document.getElementById("bank").value = bankMatch[1].trim();
+  }
+
+  // التاريخ لو ذكر "اليوم"
+  if (text.includes("اليوم")) {
+    const today = new Date();
+    const d = String(today.getDate()).padStart(2, "0");
+    const m = String(today.getMonth() + 1).padStart(2, "0");
+    const y = today.getFullYear();
+    document.getElementById("date").value = `${d}/${m}/${y}`;
+  }
+
+  // الملاحظات = النص الأصلي
+  document.getElementById("notes").value = text;
+
+  document.getElementById("message").innerHTML = '<div class="success">تم ملء البيانات من التسجيل الصوتي. راجعها ثم اضغط حفظ</div>';
+}
+
+// ========== باقي الكود السابق ==========
 
 const storageKey = {
   supplier: "suppliers_data",
