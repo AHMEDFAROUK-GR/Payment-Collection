@@ -2,6 +2,9 @@
 let recognition = null;
 let currentType = "supplier"; // supplier or customer
 
+let voiceSession = null;
+const SILENCE_MS = 8000;
+
 function startVoice() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
@@ -9,128 +12,194 @@ function startVoice() {
     return;
   }
 
-  if (recognition) {
-    recognition.stop();
-    recognition = null;
-    document.getElementById("voice-btn").textContent = "🎤 اضغط وتكلم (تسجيل صوتي)";
-    document.getElementById("voice-status").textContent = "";
+  if (voiceSession) {
+    voiceSession.finish();
     return;
   }
 
-  recognition = new SpeechRecognition();
-  recognition.lang = "ar-EG";
-  recognition.interimResults = false;
-  recognition.maxAlternatives = 1;
-
   const status = document.getElementById("voice-status");
   const btn = document.getElementById("voice-btn");
-
-  recognition.onstart = () => {
-    btn.textContent = "⏹️ إيقاف التسجيل";
-    status.textContent = "جاري الاستماع... تكلم الآن";
+  const session = {
+    stopped: false,
+    buffer: "",
+    recognition: null,
+    timer: null,
+    restartTimer: null,
+    finish: function () {}
   };
+  voiceSession = session;
 
-  recognition.onresult = (event) => {
-    const transcript = event.results[0][0].transcript;
-    status.textContent = "تم التعرف: " + transcript;
-    parseVoiceText(transcript);
-  };
+  function liveText(extra) {
+    return (session.buffer + " " + (extra || "")).replace(/\s+/g, " ").trim();
+  }
 
-  recognition.onerror = (event) => {
-    status.textContent = "خطأ في التسجيل: " + event.error;
-    btn.textContent = "🎤 اضغط وتكلم (تسجيل صوتي)";
+  function showLive(extra) {
+    const text = liveText(extra);
+    status.textContent = text
+      ? text + " — كمل كلامك. هيقفل بعد ٨ ثواني سكوت، أو اضغط الزر لما تخلّص"
+      : "جاري الاستماع... تقدر تسكت وتكمل";
+  }
+
+  function armSilence() {
+    clearTimeout(session.timer);
+    session.timer = setTimeout(function () { session.finish(); }, SILENCE_MS);
+  }
+
+  session.finish = function () {
+    if (session.stopped) return;
+    session.stopped = true;
+    clearTimeout(session.timer);
+    clearTimeout(session.restartTimer);
+    try { if (session.recognition) session.recognition.abort(); } catch (e) {}
+    voiceSession = null;
     recognition = null;
-  };
-
-  recognition.onend = () => {
     btn.textContent = "🎤 اضغط وتكلم (تسجيل صوتي)";
-    recognition = null;
+    const text = session.buffer.replace(/\s+/g, " ").trim();
+    if (text) {
+      status.textContent = "تم التعرف: " + text;
+      parseVoiceText(text);
+    } else {
+      status.textContent = "ما اتعرفش كلام. جرب تاني واتكلم بعد الضغط على الزر.";
+    }
   };
 
-  recognition.start();
+  function listen() {
+    if (session.stopped) return;
+    const rec = new SpeechRecognition();
+    session.recognition = rec;
+    recognition = rec;
+    rec.lang = "ar-EG";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onstart = function () {
+      btn.textContent = "⏹️ خلّصت الكلام، اضغط هنا";
+      showLive();
+      armSilence();
+    };
+    rec.onresult = function (event) {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const piece = event.results[i][0].transcript || "";
+        if (event.results[i].isFinal) {
+          session.buffer = (session.buffer + " " + piece).replace(/\s+/g, " ").trim();
+        } else {
+          interim += piece + " ";
+        }
+      }
+      showLive(interim);
+      armSilence();
+    };
+    rec.onerror = function (event) {
+      if (event.error === "no-speech" || event.error === "aborted") return;
+      if (event.error === "not-allowed") {
+        session.stopped = true;
+        clearTimeout(session.timer);
+        voiceSession = null;
+        recognition = null;
+        btn.textContent = "🎤 اضغط وتكلم (تسجيل صوتي)";
+        status.textContent = "اسمح باستخدام الميكروفون من إعدادات المتصفح.";
+      }
+    };
+    rec.onend = function () {
+      if (session.stopped) return;
+      session.restartTimer = setTimeout(listen, 300);
+    };
+    try {
+      rec.start();
+    } catch (e) {
+      session.restartTimer = setTimeout(listen, 400);
+    }
+  }
+
+  listen();
 }
 
 function parseVoiceText(text) {
-  const original = text;
-  text = text.replace(/،/g, " ").replace(/\s+/g, " ").trim();
+  const original = String(text || "").replace(/،/g, " ").replace(/\s+/g, " ").trim();
+  const withoutDate = original.replace(/\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}/g, " ");
 
-  // ===== المبلغ =====
   let amount = "";
-  const numMatch = text.match(/(\d{1,3}(?:[,،]\d{3})*|\d+)/);
+  const numMatch = withoutDate.match(/(\d{1,3}(?:[,،]\d{3})+|\d+)/);
   if (numMatch) {
-    let num = parseInt(numMatch[1].replace(/[,،]/g, ""));
-    if (/الف|ألف|الاف|آلاف/.test(text)) num *= 1000;
+    let num = parseInt(numMatch[1].replace(/[,،]/g, ""), 10);
+    const tail = withoutDate.slice(numMatch.index, numMatch.index + numMatch[0].length + 12);
+    if (num < 10000 && /الف|ألف|الاف|آلاف/.test(tail)) num *= 1000;
     amount = String(num);
+  } else if (/ميتين|مائتين/.test(withoutDate) && /الف|ألف/.test(withoutDate)) {
+    amount = "200000";
+  } else if (/مية وخمسين|مائة وخمسين/.test(withoutDate)) {
+    amount = "150000";
+  } else if (/خمسين/.test(withoutDate) && /الف|ألف/.test(withoutDate)) {
+    amount = "50000";
+  } else if (/مية|مائة/.test(withoutDate) && /الف|ألف/.test(withoutDate)) {
+    amount = "100000";
   }
   if (amount) document.getElementById("amount").value = amount;
 
-  // ===== التاريخ =====
   let dateFilled = false;
-  const dateMatch = text.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+  const dateMatch = original.match(/(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})/);
   if (dateMatch) {
-    let d = dateMatch[1].padStart(2, "0");
-    let m = dateMatch[2].padStart(2, "0");
-    let y = dateMatch[3];
-    if (y.length === 2) y = "20" + y;
-    document.getElementById("date").value = `${d}/${m}/${y}`;
+    let year = dateMatch[3];
+    if (year.length === 2) year = "20" + year;
+    document.getElementById("date").value =
+      dateMatch[1].padStart(2, "0") + "/" + dateMatch[2].padStart(2, "0") + "/" + year;
     dateFilled = true;
-  } else if (/اليوم|النهاردة|النهارده/.test(text)) {
+  } else if (/اليوم|النهاردة|النهارده/.test(original)) {
     const today = new Date();
-    const d = String(today.getDate()).padStart(2, "0");
-    const m = String(today.getMonth() + 1).padStart(2, "0");
-    const y = today.getFullYear();
-    document.getElementById("date").value = `${d}/${m}/${y}`;
+    document.getElementById("date").value =
+      String(today.getDate()).padStart(2, "0") + "/" +
+      String(today.getMonth() + 1).padStart(2, "0") + "/" +
+      today.getFullYear();
     dateFilled = true;
   }
 
-  // ===== البنك =====
   let bank = "";
-  if (/بنك مصر|مصر/.test(text) && /تحويل|بنك/.test(text)) bank = "مصر";
-  else if (/الأهلي|الاهلي/.test(text)) bank = "الأهلي";
-  else if (/القاهرة/.test(text)) bank = "القاهرة";
-  else if (/الإسكندرية|الاسكندرية/.test(text)) bank = "الإسكندرية";
-  else {
-    const bankMatch = text.match(/(?:بنك|من بنك)\s+([أ-ي]+)/);
-    if (bankMatch) bank = bankMatch[1];
+  if (/تحويل|بنك/.test(original)) {
+    if (/بنك\s*مصر|(?:^|\s)مصر(?:\s|$)/.test(original)) bank = "مصر";
+    else if (/الأهلي|الاهلي/.test(original)) bank = "الأهلي";
+    else if (/القاهرة/.test(original)) bank = "القاهرة";
+    else if (/الإسكندرية|الاسكندرية/.test(original)) bank = "الإسكندرية";
   }
   if (bank) document.getElementById("bank").value = bank;
 
-  // ===== الاسم =====
-  let name = "";
-  // شيل الأرقام والتواريخ والكلمات الشائعة
-  let clean = text
-    .replace(/\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/g, " ")
-    .replace(/\d+/g, " ")
-    .replace(/تم سداد|سداد|تحويل بنكي|تحويل|بنكي|بنك|جنيه|الف|ألف|الاف|بتاريخ|تاريخ|اليوم|النهاردة|للمورد|لمورد|لـ|ل /g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const typeSelect = document.getElementById("type");
+  const isTransfer = /تحويل|حولت|حوالة/.test(original);
+  typeSelect.value = currentType === "customer"
+    ? (isTransfer ? "تحويل بنكي وارد" : "تحصيل نقدي")
+    : (isTransfer ? "تحويل بنكي" : "سداد نقدي");
 
-  const words = clean.split(" ").filter(w => w.length > 2 && /[أ-ي]/.test(w) && !["مصر","الأهلي","الاهلي"].includes(w));
-  if (words.length >= 2) {
-    name = words.slice(0, 4).join(" "); // أول 4 كلمات غالباً الاسم
-  } else if (words.length === 1) {
-    name = words[0];
+  const stop = new Set([
+    "تم","عمل","سداد","سددت","دفعت","حولت","استلمت","تحويل","بنكي","بنكى","حوالة",
+    "كاش","نقدي","نقدا","جنيه","جنية","مبلغ","بمبلغ","الف","ألف","آلاف","الاف",
+    "بتاريخ","تاريخ","يوم","اليوم","النهاردة","النهارده",
+    "للمورد","للموارد","لمورد","للعميل","لعميل","بنك","من","في","الى","إلى",
+    "مصر","الأهلي","الاهلي","القاهرة","الإسكندرية","الاسكندرية","ب",
+    "ميتين","مائتين","مية","مائة","خمسين","وخمسين"
+  ]);
+  const keepLam = new Set(["لؤي","لطفي","ليلى","لمياء","لميس","لينا","لبنى"]);
+  const words = original
+    .replace(/\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}/g, " ")
+    .split(/\s+/)
+    .map((word) => word.trim())
+    .filter((word) => word && !/^[\d,،]+$/.test(word) && !stop.has(word));
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].startsWith("ل") && !keepLam.has(words[i])) {
+      const rest = words[i].slice(1);
+      if (rest.length >= 2) words[i] = rest;
+    }
   }
+  const name = words.join(" ");
   if (name) document.getElementById("name").value = name;
 
-  // ===== نوع العملية =====
-  const typeSelect = document.getElementById("type");
-  if (/تحويل|حولت|حوالة/.test(text)) {
-    typeSelect.value = currentType === "supplier" ? "تحويل بنكي" : "تحويل بنكي وارد";
-  } else {
-    typeSelect.value = currentType === "supplier" ? "سداد نقدي" : "تحصيل نقدي";
-  }
-
-  // الملاحظات
   document.getElementById("notes").value = original;
-
-  // رسالة
-  let issues = [];
+  const issues = [];
   if (!name) issues.push("الاسم");
   if (!amount) issues.push("المبلغ");
   if (!dateFilled) issues.push("التاريخ");
-  let msg = issues.length ? `تم التعرف. راجع: ${issues.join(" و ")}` : "تم ملء البيانات بنجاح. راجع ثم احفظ";
-  document.getElementById("message").innerHTML = `<div class="success">${msg}</div>`;
+  const msg = issues.length
+    ? "تم التعرف. راجع: " + issues.join(" و ")
+    : "تم ملء البيانات. راجع الاسم ثم احفظ";
+  document.getElementById("message").innerHTML = '<div class="success">' + msg + "</div>";
 }
 
 // ========== باقي الكود السابق ==========
