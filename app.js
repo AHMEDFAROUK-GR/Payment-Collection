@@ -51,71 +51,66 @@ function startVoice() {
 }
 
 function parseVoiceText(text) {
-  let original = text;
+  const original = text;
   text = text.replace(/،/g, " ").replace(/\s+/g, " ").trim();
 
   // ===== المبلغ =====
   let amount = "";
-  const numMatch = text.match(/(\d[\d,]*)/);
+  const numMatch = text.match(/(\d{1,3}(?:[,،]\d{3})*|\d+)/);
   if (numMatch) {
-    let num = parseInt(numMatch[1].replace(/,/g, ""));
-    if (text.includes("الف") || text.includes("ألف") || text.includes("الاف") || text.includes("آلاف")) {
-      num *= 1000;
-    }
+    let num = parseInt(numMatch[1].replace(/[,،]/g, ""));
+    if (/الف|ألف|الاف|آلاف/.test(text)) num *= 1000;
     amount = String(num);
-  }
-  if (!amount) {
-    if (/ميتين|مائتين/.test(text) && /ألف|الف/.test(text)) amount = "200000";
-    else if (/مية|مائة/.test(text) && /ألف|الف/.test(text)) amount = "100000";
-    else if (/خمسين/.test(text) && /ألف|الف/.test(text)) amount = "50000";
-    else if (/مية وخمسين|مائة وخمسين/.test(text)) amount = "150000";
   }
   if (amount) document.getElementById("amount").value = amount;
 
+  // ===== التاريخ =====
+  let dateFilled = false;
+  const dateMatch = text.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+  if (dateMatch) {
+    let d = dateMatch[1].padStart(2, "0");
+    let m = dateMatch[2].padStart(2, "0");
+    let y = dateMatch[3];
+    if (y.length === 2) y = "20" + y;
+    document.getElementById("date").value = `${d}/${m}/${y}`;
+    dateFilled = true;
+  } else if (/اليوم|النهاردة|النهارده/.test(text)) {
+    const today = new Date();
+    const d = String(today.getDate()).padStart(2, "0");
+    const m = String(today.getMonth() + 1).padStart(2, "0");
+    const y = today.getFullYear();
+    document.getElementById("date").value = `${d}/${m}/${y}`;
+    dateFilled = true;
+  }
+
   // ===== البنك =====
   let bank = "";
-  const bankPatterns = [
-    /(?:بنك|من بنك|ببنك|تحويل بنك)\s+([أ-ي]+(?:\s+[أ-ي]+)?)/,
-    /بنك\s+مصر/,
-    /الأهلي|الاهلي/,
-    /القاهرة/,
-    /الإسكندرية|الاسكندرية/
-  ];
-  for (const p of bankPatterns) {
-    const m = text.match(p);
-    if (m) {
-      bank = m[1] || m[0];
-      bank = bank.replace(/تحويل|بنك/g, "").trim();
-      if (bank) break;
-    }
+  if (/بنك مصر|مصر/.test(text) && /تحويل|بنك/.test(text)) bank = "مصر";
+  else if (/الأهلي|الاهلي/.test(text)) bank = "الأهلي";
+  else if (/القاهرة/.test(text)) bank = "القاهرة";
+  else if (/الإسكندرية|الاسكندرية/.test(text)) bank = "الإسكندرية";
+  else {
+    const bankMatch = text.match(/(?:بنك|من بنك)\s+([أ-ي]+)/);
+    if (bankMatch) bank = bankMatch[1];
   }
   if (bank) document.getElementById("bank").value = bank;
 
   // ===== الاسم =====
   let name = "";
-  // شيل الكلمات اللي مش اسم
-  let cleanForName = text
-    .replace(/تم سداد|سداد|تحويل|بنكي|بنك|جنيه|الف|ألف|الاف|اليوم|النهاردة|النهارده|مبلغ/g, " ")
+  // شيل الأرقام والتواريخ والكلمات الشائعة
+  let clean = text
+    .replace(/\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/g, " ")
     .replace(/\d+/g, " ")
+    .replace(/تم سداد|سداد|تحويل بنكي|تحويل|بنكي|بنك|جنيه|الف|ألف|الاف|بتاريخ|تاريخ|اليوم|النهاردة|للمورد|لمورد|لـ|ل /g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-  // دور على بعد "للمورد" أو "لـ" أو "لمورد"
-  const nameAfter = cleanForName.match(/(?:للمورد|لمورد|لعميل|للعميل|لـ|ل )\s*(.+)/);
-  if (nameAfter) {
-    name = nameAfter[1].trim();
-  } else {
-    // خد آخر كلمتين أو ثلاث كلمات عربية
-    const words = cleanForName.split(" ").filter(w => w.length > 2 && /[أ-ي]/.test(w));
-    if (words.length >= 2) {
-      name = words.slice(-3).join(" "); // آخر 3 كلمات غالباً الاسم
-    } else if (words.length === 1) {
-      name = words[0];
-    }
+  const words = clean.split(" ").filter(w => w.length > 2 && /[أ-ي]/.test(w) && !["مصر","الأهلي","الاهلي"].includes(w));
+  if (words.length >= 2) {
+    name = words.slice(0, 4).join(" "); // أول 4 كلمات غالباً الاسم
+  } else if (words.length === 1) {
+    name = words[0];
   }
-
-  // تنظيف نهائي للاسم
-  name = name.replace(/مصر|الأهلي|الاهلي|القاهرة/g, "").trim();
   if (name) document.getElementById("name").value = name;
 
   // ===== نوع العملية =====
@@ -126,23 +121,16 @@ function parseVoiceText(text) {
     typeSelect.value = currentType === "supplier" ? "سداد نقدي" : "تحصيل نقدي";
   }
 
-  // ===== التاريخ =====
-  if (/اليوم|النهاردة|النهارده/.test(text)) {
-    const today = new Date();
-    const d = String(today.getDate()).padStart(2, "0");
-    const m = String(today.getMonth() + 1).padStart(2, "0");
-    const y = today.getFullYear();
-    document.getElementById("date").value = `${d}/${m}/${y}`;
-  }
-
   // الملاحظات
   document.getElementById("notes").value = original;
 
   // رسالة
-  let msg = "تم التعرف على الكلام.";
-  if (!name) msg += " لم يتم استخراج الاسم بدقة، راجعه.";
-  if (!amount) msg += " لم يتم استخراج المبلغ.";
-  document.getElementById("message").innerHTML = `<div class="success">${msg} راجع الخانات ثم اضغط حفظ</div>`;
+  let issues = [];
+  if (!name) issues.push("الاسم");
+  if (!amount) issues.push("المبلغ");
+  if (!dateFilled) issues.push("التاريخ");
+  let msg = issues.length ? `تم التعرف. راجع: ${issues.join(" و ")}` : "تم ملء البيانات بنجاح. راجع ثم احفظ";
+  document.getElementById("message").innerHTML = `<div class="success">${msg}</div>`;
 }
 
 // ========== باقي الكود السابق ==========
